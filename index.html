@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Quantum Randonaut Core</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <style>
+        :root { --neon: #00ff95; --bg: #050505; }
+        body, html { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--neon); font-family: 'Courier New', monospace; overflow: hidden; }
+
+        /* Стиль карти */
+        #map { 
+            position: absolute; 
+            top: 0; 
+            width: 100%; 
+            bottom: 260px; 
+            background: #111;
+        }
+
+        /* Нижня панель керування */
+        .ui-panel { 
+            position: absolute; 
+            bottom: 0; 
+            width: 100%; 
+            height: 260px; 
+            background: #0a0a0a; 
+            border-top: 3px solid var(--neon); 
+            padding: 15px; 
+            box-sizing: border-box; 
+            z-index: 1000; 
+            display: flex; 
+            flex-direction: column; 
+            gap: 10px; 
+        }
+
+        .header-zone { display: flex; justify-content: space-between; font-size: 12px; border-bottom: 1px dashed var(--neon); padding-bottom: 5px; }
+        h1 { margin: 0; font-size: 18px; letter-spacing: 2px; }
+
+        .main-ui { display: flex; gap: 15px; align-items: center; }
+        .control-box { flex: 2; }
+        .dial-container label { display: block; margin-bottom: 5px; font-size: 14px; }
+        input[type=range] { width: 100%; accent-color: var(--neon); cursor: pointer; }
+
+        select { background: #000; color: var(--neon); border: 1px solid var(--neon); padding: 8px; width: 100%; margin-top: 10px; font-family: monospace; outline: none; }
+
+        .action-zone { flex: 1; display: flex; gap: 10px; }
+        #btn-generate { flex-grow: 1; background: transparent; color: var(--neon); border: 2px solid var(--neon); font-weight: bold; cursor: pointer; transition: 0.2s; font-size: 14px; }
+        #btn-generate:hover { background: var(--neon); color: #000; box-shadow: 0 0 20px var(--neon); }
+        #btn-mode { width: 50px; background: #111; border: 1px solid #333; color: white; cursor: pointer; font-size: 20px; }
+
+        #terminal { background: #000; flex-grow: 1; border-left: 2px solid var(--neon); padding: 5px 10px; font-size: 11px; overflow-y: hidden; line-height: 1.4; color: var(--neon); }
+        .term-line { opacity: 0.8; }
+
+        /* Ефекти */
+        #fx-layer { position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 9999; pointer-events: none; }
+        .glitch-active { animation: shake 0.2s infinite; background: rgba(0,255,149,0.15) !important; }
+        @keyframes shake { 0% { transform: translate(0,0); } 25% { transform: translate(3px,-3px); } 50% { transform: translate(-3px, 3px); } 100% { transform: translate(0,0); } }
+        .hidden { display: none; }
+
+        /* "Нічний" фільтр для карти */
+        .leaflet-tile { filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%); }
+        .leaflet-control-attribution { display: none; }
+    </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div class="ui-panel">
+  <div id="fx-layer" class="hidden"></div>
+  
+  <div class="header-zone">
+    <div class="signal-bar">SIGNAL: <span id="signal-quality">STABLE</span></div>
+    <h1>QUANTUM CORE v3.1</h1>
+  </div>
+  
+  <div class="main-ui">
+    <div class="control-box">
+      <div class="dial-container">
+        <label>РАДІУС: <b id="radius-val">3000</b>м</label>
+        <input type="range" id="radius-input" min="500" max="20000" step="500" value="3000">
+      </div>
+      
+      <div class="selector-container">
+        <select id="point-type">
+          <option value="attractor">ATTRACTOR (HIGH)</option>
+          <option value="void">VOID (ZERO)</option>
+          <option value="anomaly">ANOMALY (ERR)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="action-zone">
+      <button id="btn-mode" title="Змінити на GPS">🛰️</button>
+      <button id="btn-generate">INITIALIZE SCAN</button>
+    </div>
+  </div>
+
+  <div id="terminal">
+    <div class="term-line">> СИСТЕМА ГОТОВА...</div>
+  </div>
+</div>
+
+<script>
+    let map, marker, userMarker, userCoords = [50.45, 30.52];
+
+    const elements = {
+      radius: document.getElementById('radius-input'),
+      radVal: document.getElementById('radius-val'),
+      type: document.getElementById('point-type'),
+      btnGen: document.getElementById('btn-generate'),
+      btnMode: document.getElementById('btn-mode'),
+      status: document.getElementById('signal-quality'),
+      term: document.getElementById('terminal'),
+      fx: document.getElementById('fx-layer')
+    };
+
+    // Ініціалізація карти
+    map = L.map('map', { zoomControl: false }).setView(userCoords, 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+    function log(msg) {
+      const line = document.createElement('div');
+      line.className = 'term-line';
+      line.innerText = `> ${msg}`;
+      elements.term.prepend(line);
+      if (elements.term.children.length > 5) elements.term.lastChild.remove();
+    }
+
+    function updatePos(lat, lng, zoom = 14) {
+      userCoords = [lat, lng];
+      if (userMarker) map.removeLayer(userMarker);
+      userMarker = L.circle(userCoords, { 
+        radius: 200, 
+        color: getComputedStyle(document.documentElement).getPropertyValue('--neon').trim(), 
+        fillOpacity: 0.3 
+      }).addTo(map);
+      map.setView(userCoords, zoom);
+    }
+
+    map.on('click', (e) => {
+      updatePos(e.latlng.lat, e.latlng.lng);
+      log(`ЛОКАЦІЮ ЗМІНЕНО: ${e.latlng.lat.toFixed(4)}`);
+    });
+
+    elements.btnMode.onclick = () => {
+      log("ЗАПИТ ГЕОПОЗИЦІЇ...");
+      navigator.geolocation.getCurrentPosition(p => {
+        updatePos(p.coords.latitude, p.coords.longitude, 15);
+        log("GPS СИНХРОНІЗОВАНО");
+        elements.status.innerText = "EXCELLENT";
+      }, () => {
+        log("GPS ВІДХИЛЕНО. КЛІКНІТЬ НА КАРТУ.");
+        alert("Будь ласка, дозвольте доступ до GPS!");
+      });
+    };
+
+    elements.radius.oninput = function() { elements.radVal.innerText = this.value; };
+
+    elements.btnGen.onclick = () => {
+      const type = elements.type.value;
+      log(`СКАНУВАННЯ ${type.toUpperCase()}...`);
+      elements.fx.classList.remove('hidden');
+      document.body.classList.add('glitch-active');
+      
+      setTimeout(() => {
+        const r = parseInt(elements.radius.value) / 111300;
+        const [lat, lng] = userCoords;
+        const u = Math.random(), v = Math.random();
+        const w = r * Math.sqrt(u), t = 2 * Math.PI * v;
+        const finalPoint = [lat + w * Math.sin(t), lng + w * Math.cos(t)];
+
+        if (marker) map.removeLayer(marker);
+        
+        const colors = { attractor: '#00ff95', void: '#ff00ff', anomaly: '#ffea00' };
+        const selectedColor = colors[type];
+
+        marker = L.circleMarker(finalPoint, {
+          radius: 12, color: selectedColor, fillColor: selectedColor, fillOpacity: 0.8
+        }).addTo(map).bindPopup(`
+          <div style="color:${selectedColor}; font-family:monospace; background:#000; padding:10px; border:2px solid ${selectedColor}">
+            <b>${type.toUpperCase()} FOUND</b><br>
+            COORD: ${finalPoint[0].toFixed(5)}, ${finalPoint[1].toFixed(5)}<br>
+            <hr>
+            <button onclick="window.open('https://www.google.com/maps/dir/?api=1&destination=${finalPoint[0]},${finalPoint[1]}')" 
+                    style="background:${selectedColor}; color:#000; border:none; width:100%; padding:8px; cursor:pointer; font-weight:bold">
+                    ROUTE
+            </button>
+          </div>
+        `).openPopup();
+
+        map.flyTo(finalPoint, 16);
+        document.documentElement.style.setProperty('--neon', selectedColor);
+        
+        log(`ЗНАЙДЕНО: ${finalPoint[1].toFixed(4)}`);
+        elements.fx.classList.add('hidden');
+        document.body.classList.remove('glitch-active');
+      }, 1500);
+    };
+
+    log("QUANTUM CORE ONLINE");
+</script>
+
+</body>
+</html>
